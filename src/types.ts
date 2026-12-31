@@ -46,7 +46,18 @@ export type PickerMessage = FileSelectedMessage | NavigateToFileMessage;
  * elFinder instance type (minimal interface for what we use)
  */
 export interface ElFinderInstance {
-  exec?: (command: string, target: string) => void;
+  exec: (command: string, target: string) => unknown;
+  bind: (event: string, handler: () => void) => unknown;
+  one: (event: string, handler: () => void) => unknown;
+  updateCache: (response: unknown) => void;
+  cwd: () => { hash?: string } | undefined;
+  root: (hash: string) => string;
+  option: (name: string, hash: string) => string | undefined;
+  request: (options: {
+    data: { cmd: string; target: string };
+    preventDefault?: boolean;
+  }) => Promise<{ files: { name: string; hash: string }[] }>;
+  trigger: (event: string, data: { files: string[] }) => unknown;
 }
 
 /**

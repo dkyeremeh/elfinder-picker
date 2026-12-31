@@ -11,7 +11,6 @@ import type {
 /**
  * Helper function for elFinder's getFileCallback
  * Use this directly in your elFinder configuration
- * Also sets up listener for navigation messages from parent
  *
  * @example
  * // In your elFinder page:
@@ -24,7 +23,7 @@ import type {
  */
 export function filePickerCallback(
   file: ElFinderFile,
-  fm?: ElFinderInstance,
+  _fm?: ElFinderInstance,
   options: FilePickerCallbackOptions = {}
 ): void {
   // Check if we're in an iframe (select mode)
@@ -33,20 +32,6 @@ export function filePickerCallback(
   }
 
   const origin = options.origin || '*';
-
-  // Set up listener for navigation messages from parent (only once)
-  if (!(window as any)._isListenining) {
-    (window as any)._isListenining = true;
-    window.addEventListener('message', (event: MessageEvent<NavigateToFileMessage>) => {
-      // Handle NAVIGATE_TO_FILE message
-      if (event.data && event.data.action === 'NAVIGATE_TO_FILE' && event.data.path) {
-        if (fm && typeof fm.exec === 'function') {
-          // Use elFinder's exec method to open the file
-          fm.exec('open', event.data.path);
-        }
-      }
-    });
-  }
 
   // Send file data to parent window
   const message: FileSelectedMessage = {
@@ -83,4 +68,74 @@ export function createFilePickerCallback(
   return function(file: ElFinderFile, fm?: ElFinderInstance) {
     filePickerCallback(file, fm, options);
   };
+}
+
+/**
+ * Makes the elFinder instance open the folder of the file the parent picker was opened with.
+ * Call it in elFinder's "before boot up" function.
+ *
+ * @example
+ * $('#elfinder').elfinder(options, (fm) => enablePickerNavigation(fm));
+ */
+export function enablePickerNavigation(fm: ElFinderInstance): void {
+  if (!window.parent || window.parent === window) return;
+
+  // The parent may post before elFinder has loaded its root
+  let pendingFileUrl: string | null = null;
+
+  fm.bind('init', () => {
+    if (pendingFileUrl) showFile(fm, pendingFileUrl);
+    pendingFileUrl = null;
+  });
+
+  window.addEventListener('message', (event: MessageEvent<NavigateToFileMessage>) => {
+    if (event.source !== window.parent) return;
+    if (event.data?.action !== 'NAVIGATE_TO_FILE' || !event.data.path) return;
+
+    if (fm.cwd()?.hash) showFile(fm, event.data.path);
+    else pendingFileUrl = event.data.path;
+  });
+}
+
+// Hashes can't be derived from a url, so walk down from the root folder by name
+async function showFile(fm: ElFinderInstance, fileUrl: string): Promise<void> {
+  const findChildHash = async (folderHash: string, name: string) => {
+    const response = await fm.request({
+      data: { cmd: 'open', target: folderHash },
+      preventDefault: true
+    });
+    // preventDefault skips elFinder's file cache, and exec('open') only works for cached folders
+    fm.updateCache(response);
+    const { files } = response;
+    return files.find((file) => file.name === name)?.hash;
+  };
+
+  const cwdHash = fm.cwd()?.hash;
+  if (!cwdHash) return;
+
+  const rootHash = fm.root(cwdHash);
+  const rootUrl = fm.option('url', rootHash)?.replace(/\/+$/, '');
+  if (!rootUrl || !fileUrl.startsWith(rootUrl + '/')) return;
+
+  const names = fileUrl.slice(rootUrl.length + 1).split('/').map(decodeURIComponent);
+  const fileName = names.pop() as string;
+
+  let folderHash: string | undefined = rootHash;
+  for (const folderName of names) {
+    folderHash = await findChildHash(folderHash, folderName);
+    if (!folderHash) return;
+  }
+
+  const fileHash = await findChildHash(folderHash, fileName);
+  const selectFile = () => {
+    if (fileHash) fm.trigger('selectfiles', { files: [fileHash] });
+  };
+
+  // The file list renders after exec resolves, so wait for it before selecting
+  if (fm.cwd()?.hash === folderHash) {
+    selectFile();
+    return;
+  }
+  fm.one('cwdrender', selectFile);
+  await fm.exec('open', folderHash);
 }
